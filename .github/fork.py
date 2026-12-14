@@ -9,6 +9,11 @@ import sys
 UPSTREAM = "Dicklesworthstone/coding_agent_session_search"
 REPO = os.environ["GITHUB_REPOSITORY"]
 BASE = os.environ["GITHUB_SHA"]
+RUNNERS = {
+    "linux-x64": "ubuntu-24.04",
+    "linux-arm64": "ubuntu-24.04-arm",
+    "darwin-arm64": "macos-15",
+}
 
 
 def run(*args):
@@ -29,6 +34,8 @@ def require(condition, reason):
 
 
 def output(**values):
+    platforms = ["linux-x64"] if "preview" in values else RUNNERS
+    values["matrix"] = json.dumps([{"platform": p, "runner": RUNNERS[p]} for p in platforms])
     with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
         for key, value in values.items():
             print(f"{key}={value}", file=outputs)
@@ -95,6 +102,10 @@ def plan():
     if os.environ["PREVIEW"] == "true":
         sha = run("gh", "api", f"repos/{UPSTREAM}/commits/main", "--jq", ".sha")
         require(re.fullmatch("[0-9a-f]{40}", sha), "Invalid upstream SHA")
+        known = subprocess.run(["git", "cat-file", "-e", sha], stderr=subprocess.DEVNULL)
+        if known.returncode == 0 and git("merge-base", BASE, sha) == sha:
+            print("Upstream main already included")
+            return
         output(candidate=BASE, preview=sha)
         return
     stable = run("gh", "api", f"repos/{UPSTREAM}/releases/latest", "--jq", ".tag_name")
@@ -108,6 +119,11 @@ def plan():
         require(tag and tag.endswith(".1"), "Upstream tag changed after publication")
         candidate, pr = propose(stable, upstream)
         output(candidate=candidate, pr=pr, tag=tag)
+    elif tag and not tag.endswith(".1") and not git(
+        "diff", "--name-only", git("describe", "--tags", "--match", stable + ".[0-9]*", "--abbrev=0", BASE),
+        BASE, "--", ".", ":(exclude).github"
+    ):
+        print("Only automation changed")
     elif tag:
         output(candidate=BASE, tag=tag)
     else:
@@ -117,7 +133,7 @@ def plan():
 def publish():
     candidate, pr, tag = (os.environ[key] for key in ("CANDIDATE", "PR", "TAG"))
     assets = []
-    for platform in ("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"):
+    for platform in RUNNERS:
         archive = Path(f"dist/cass-{platform}.tar.gz")
         checksum = archive.with_suffix(".gz.sha256")
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
