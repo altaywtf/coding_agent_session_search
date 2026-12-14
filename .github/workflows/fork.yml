@@ -1,0 +1,126 @@
+name: Fork releases
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * *'
+    - cron: '37 9 * * 1'
+  workflow_dispatch:
+    inputs:
+      compatibility:
+        description: Check upstream main without publishing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-releases
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'altaywtf/coding_agent_session_search' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      candidate: ${{ steps.plan.outputs.candidate }}
+      preview: ${{ steps.plan.outputs.preview }}
+      pr: ${{ steps.plan.outputs.pr }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW: ${{ inputs.compatibility || github.event.schedule == '37 9 * * 1' }}
+        run: python3 .github/fork.py plan
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.candidate != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+          - runner: macos-15
+            platform: darwin-arm64
+          - runner: macos-15-intel
+            platform: darwin-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      RUST_MIN_STACK: '134217728'
+      RUSTFLAGS: '-Z threads=2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan.outputs.candidate }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Merge upstream main for compatibility only
+        if: needs.plan.outputs.preview != ''
+        env:
+          UPSTREAM: ${{ needs.plan.outputs.preview }}
+        run: |
+          git fetch --no-tags https://github.com/Dicklesworthstone/coding_agent_session_search.git "$UPSTREAM"
+          git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff "$UPSTREAM"
+      - name: Verify connectors and recall
+        run: |
+          cargo test --locked --release --test connector_codex --test connector_codex_exclusions --test connector_opencode --test cli_recall
+          target/release/cass recall --help
+      - name: Package tested binary
+        if: needs.plan.outputs.tag != ''
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir dist
+          cp target/release/cass LICENSE dist/
+          cd dist
+          archive="cass-$PLATFORM.tar.gz"
+          COPYFILE_DISABLE=1 tar czf "$archive" cass LICENSE
+          shasum -a 256 "$archive" > "$archive.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: needs.plan.outputs.tag != ''
+        with:
+          name: cass-${{ matrix.platform }}
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    if: needs.plan.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: cass-*
+          merge-multiple: true
+          path: dist
+      - name: Verify, merge and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          PR: ${{ needs.plan.outputs.pr }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: python3 .github/fork.py publish
