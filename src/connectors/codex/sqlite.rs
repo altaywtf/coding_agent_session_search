@@ -22,6 +22,7 @@ pub(super) struct History {
     state: Option<DiscoveredSourceFile>,
     threads: HashMap<String, Thread>,
     seen: HashSet<String>,
+    rollouts: HashMap<PathBuf, String>,
     exclusions: Option<ScanExclusions>,
 }
 
@@ -211,8 +212,13 @@ impl History {
         if !self.sources.is_empty()
             && let Some(id) = rollout_id(&source.source_path)
         {
-            self.seen.insert(id.to_owned());
+            self.rollouts
+                .insert(source.source_path.clone(), id.to_owned());
         }
+    }
+
+    pub(super) fn admit(&mut self, source: &DiscoveredSourceFile) {
+        self.rollouts.remove(&source.source_path);
     }
 
     pub(super) fn annotate(&self, conversation: &mut NormalizedConversation) {
@@ -235,6 +241,7 @@ impl History {
             return Ok(());
         };
         let mut seen = self.seen;
+        seen.extend(self.rollouts.into_values());
         for store in self.sources {
             if !hooks.should_scan(&store.primary) {
                 continue;

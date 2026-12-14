@@ -65,18 +65,32 @@ fn retain_delegation_but_find_original_prompts_and_bounded_replies() -> anyhow::
         r#"
         CREATE TABLE threads(id TEXT PRIMARY KEY, cwd TEXT, source TEXT, rollout_path TEXT);
         INSERT INTO threads VALUES ('019b76da-a800-7000-8000-000000000001','/demo','cli','');
+        INSERT INTO threads VALUES ('019b76da-a800-7000-8000-000000000002','/demo','cli','');
     "#,
     )?;
     Connection::open(codex.join("thread_history_1.sqlite"))?.execute_batch(r#"
         CREATE TABLE thread_items(thread_id TEXT, turn_id TEXT, item_id TEXT, rollout_ordinal INTEGER,
           created_at_ms INTEGER, item_type TEXT, item_json TEXT);
         INSERT INTO thread_items VALUES
+          ('019b76da-a800-7000-8000-000000000002','a','1',1,1767225600000,'userMessage','{"type":"userMessage","content":[{"type":"text","text":"missing spruce review"}]}'),
           ('019b76da-a800-7000-8000-000000000001','a','1',1,1767225600000,'userMessage','{"type":"userMessage","id":"1","content":[{"type":"text","text":"archiving cedar deployments"}]}'),
           ('019b76da-a800-7000-8000-000000000001','a','2',2,1767225600100,'agentMessage','{"type":"agentMessage","id":"2","text":"Finished."}'),
           ('019b76da-a800-7000-8000-000000000001','b','3',3,1767225600200,'userMessage','{"type":"userMessage","id":"3","content":[{"type":"text","text":"password policy migration"}]}'),
           ('019b76da-a800-7000-8000-000000000001','b','4',4,1767225600300,'agentMessage','{"type":"agentMessage","id":"4","text":"Later."}');
     "#)?;
+    let sessions = codex.join("sessions/2026/01/01");
+    fs::create_dir_all(&sessions)?;
+    let metadata = br#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"019b76da-a800-7000-8000-000000000002","cwd":"/demo","source":"cli","timestamp":"2026-01-01T00:00:00Z"}}
+"#;
+    fs::write(
+        sessions.join("rollout-2026-01-01T00-00-00-019b76da-a800-7000-8000-000000000002.jsonl.zst"),
+        zstd::encode_all(&metadata[..], 1)?,
+    )?;
     assert!(cass(home).args(["index", "--full"]).status()?.success());
+    assert_eq!(
+        recall(home, "spruce review", &[]).as_array().unwrap().len(),
+        1
+    );
     let prompts = recall(home, "maple", &[]);
     assert_eq!(prompts.as_array().unwrap().len(), 1);
     assert_eq!(prompts[0]["session"], "ses_root");

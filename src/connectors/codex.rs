@@ -129,10 +129,14 @@ impl Connector for CodexConnector {
             on_source_complete,
         } = hooks;
         let mut before = |source: &DiscoveredSourceFile| {
-            history.borrow_mut().observe(source);
             let admitted = should_scan_source
                 .as_mut()
                 .is_none_or(|predicate| predicate(source));
+            if admitted {
+                history.borrow_mut().admit(source);
+            } else {
+                history.borrow_mut().observe(source);
+            }
             *current_source.borrow_mut() = admitted.then(|| source.clone());
             admitted
         };
@@ -142,6 +146,7 @@ impl Connector for CodexConnector {
             let source = source
                 .as_ref()
                 .context("Codex delivery has no admitted source boundary")?;
+            history.borrow_mut().observe(source);
             layout_identity::deliver(archive_data_dir, ctx, source, conversation, on_conversation)
         };
         // Recovery normalizes the physical source's directory identity before
