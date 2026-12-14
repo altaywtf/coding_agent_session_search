@@ -58,7 +58,7 @@ jobs:
           - runner: macos-15-intel
             platform: darwin-x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_LTO: 'false'
