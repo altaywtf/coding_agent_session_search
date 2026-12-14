@@ -60,12 +60,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
-      CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_LTO: 'false'
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
       RUST_MIN_STACK: '134217728'
-      RUSTFLAGS: '-Z threads=2'
+      RUSTFLAGS: '-Z threads=1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -79,6 +78,14 @@ jobs:
         run: |
           git fetch --no-tags https://github.com/Dicklesworthstone/coding_agent_session_search.git "$UPSTREAM"
           git -c user.name=CI -c user.email=ci@example.invalid merge --no-commit --no-ff "$UPSTREAM"
+      - name: Select pinned Rust toolchain
+        run: rustc -Vv
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ matrix.runner }}-${{ matrix.platform }}
+          cache-bin: false
+          save-if: ${{ needs.plan.outputs.preview == '' }}
       - name: Verify connectors and recall
         run: |
           cargo test --locked --release --test connector_codex --test connector_codex_exclusions --test connector_opencode --test cli_recall
