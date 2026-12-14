@@ -8717,13 +8717,15 @@ fn franken_reconcile_provider_workspace(
             conv,
         );
     }
-    if conv.external_id.is_none()
-        || !provider_workspace_is_authoritative(
-            &conv.agent_slug,
-            conv.workspace.as_deref(),
-            &conv.metadata_json,
-        )
-    {
+    let lineage = conv.agent_slug == "opencode"
+        && conv.metadata_json["source"] == "sqlite"
+        && conv.metadata_json["is_subagent"].is_boolean();
+    let owns_workspace = provider_workspace_is_authoritative(
+        &conv.agent_slug,
+        conv.workspace.as_deref(),
+        &conv.metadata_json,
+    );
+    if conv.external_id.is_none() || !(lineage || owns_workspace) {
         return Ok(false);
     }
     let (previous_workspace, previous_source, mut metadata): (
@@ -8741,6 +8743,30 @@ fn franken_reconcile_provider_workspace(
             ))
         },
     )?;
+    if lineage {
+        if previous_source.as_deref() != Some(path_to_string(&conv.source_path).as_str()) {
+            return Ok(false);
+        }
+        let fields = metadata
+            .as_object_mut()
+            .context("invalid OpenCode metadata")?;
+        let child = &conv.metadata_json["is_subagent"];
+        let parent = conv.metadata_json.get("parent_id");
+        if fields.get("is_subagent") != Some(child) || fields.get("parent_id") != parent {
+            fields.insert("is_subagent".into(), child.clone());
+            if let Some(parent) = parent {
+                fields.insert("parent_id".into(), parent.clone());
+            } else {
+                fields.remove("parent_id");
+            }
+            let (json, binary) = franken_metadata_insert_payload(&metadata)?;
+            tx.execute_compat(
+                "UPDATE conversations SET metadata_json = ?1, metadata_bin = ?2 WHERE id = ?3",
+                fparams![json.as_deref(), binary.as_deref(), conversation_id],
+            )?;
+        }
+        return Ok(false);
+    }
     if !replay_owns_provider_workspace(
         &conv.agent_slug,
         previous_source.as_deref(),

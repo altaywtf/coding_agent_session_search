@@ -98,6 +98,13 @@ fn retain_delegation_but_find_original_prompts_and_bounded_replies() -> anyhow::
         recall(home, "maple", &["--all"]).as_array().unwrap().len(),
         3
     );
+    let db = Connection::open(oc.join("opencode.db"))?;
+    db.execute_batch("UPDATE session_v2 SET parent_id=NULL WHERE id='ses_child'")?;
+    assert!(cass(home).args(["index", "--full"]).status()?.success());
+    assert_eq!(recall(home, "maple", &[]).as_array().unwrap().len(), 2);
+    db.execute_batch("UPDATE session_v2 SET parent_id='ses_root' WHERE id='ses_child'")?;
+    assert!(cass(home).args(["index", "--full"]).status()?.success());
+    assert_eq!(recall(home, "maple", &[]).as_array().unwrap().len(), 1);
     let query = "archive cedar deployment";
     let hits = recall(home, query, &[]);
     let id = hits[0]["id"].as_str().unwrap();
