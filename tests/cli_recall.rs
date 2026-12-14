@@ -38,10 +38,7 @@ fn recall(root: &Path, input: &str, args: &[&str]) -> Value {
     serde_json::from_slice::<Value>(&result.stdout).unwrap()["results"].take()
 }
 
-#[test]
-fn retain_delegation_but_find_original_prompts_and_bounded_replies() -> anyhow::Result<()> {
-    let scratch = tempfile::tempdir()?;
-    let home = scratch.path();
+fn seed_opencode(home: &Path) -> anyhow::Result<std::path::PathBuf> {
     let oc = home.join(".local/share/opencode");
     fs::create_dir_all(&oc)?;
     Connection::open(oc.join("opencode.db"))?.execute_batch(r#"
@@ -59,6 +56,67 @@ fn retain_delegation_but_find_original_prompts_and_bounded_replies() -> anyhow::
           ('msg_c','ses_child','user',1,1700000000200,1700000000200,'{"text":"maple delegation"}'),
           ('msg_d','ses_other','user',1,1700000000300,1700000000300,'{"text":"maple elsewhere"}');
     "#)?;
+    Ok(oc.join("opencode.db"))
+}
+
+#[test]
+fn locked_claude_file_does_not_block_opencode_replay() -> anyhow::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let home = scratch.path().canonicalize()?;
+    let store = seed_opencode(&home)?;
+    assert!(cass(&home).args(["index", "--full"]).status()?.success());
+    let archive = home.join("archive/agent_search.db");
+    let debt = serde_json::json!({"connector":"oc","source_id":"local","path":store}).to_string();
+    let key = format!("watch_lexical_replay_v1:{}", blake3::hash(debt.as_bytes()));
+    let watermark = || -> rusqlite::Result<String> {
+        Connection::open(&archive)?.query_row(
+            "SELECT value FROM meta WHERE key='last_scan_ts'",
+            [],
+            |r| r.get(0),
+        )
+    };
+    let before = watermark()?;
+    Connection::open(&archive)?
+        .execute("INSERT INTO meta(key,value) VALUES (?,?)", (&key, debt))?;
+    let project = home.join(".claude/projects/-demo");
+    fs::create_dir_all(&project)?;
+    let mut file = fs::File::create(project.join("019b76da-a800-7000-8000-000000000001.jsonl"))?;
+    writeln!(
+        file,
+        "{}",
+        serde_json::json!({"type":"user","message":{"role":"user","content":"walnut"},"cwd":"/demo","sessionId":"019b76da-a800-7000-8000-000000000001"})
+    )?;
+    file.try_lock()?;
+    let output = cass(&home)
+        .args(["index", "--full", "--json", "--no-progress-events"])
+        .output()?;
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["indexing_stats"]["deferred_active_sources"], 1);
+    assert_eq!(watermark()?, before);
+    let pending: bool = Connection::open(&archive)?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?)",
+        [&key],
+        |r| r.get(0),
+    )?;
+    assert!(!pending);
+    drop(file);
+    assert!(cass(&home).args(["index", "--full"]).status()?.success());
+    assert_eq!(
+        recall(&home, "walnut", &["--all"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn retain_delegation_but_find_original_prompts_and_bounded_replies() -> anyhow::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let home = scratch.path();
+    let store = seed_opencode(home)?;
     let codex = home.join(".codex");
     fs::create_dir_all(codex.join("sessions"))?;
     Connection::open(codex.join("state_5.sqlite"))?.execute_batch(
@@ -98,7 +156,7 @@ fn retain_delegation_but_find_original_prompts_and_bounded_replies() -> anyhow::
         recall(home, "maple", &["--all"]).as_array().unwrap().len(),
         3
     );
-    let db = Connection::open(oc.join("opencode.db"))?;
+    let db = Connection::open(store)?;
     db.execute_batch("UPDATE session_v2 SET parent_id=NULL WHERE id='ses_child'")?;
     assert!(cass(home).args(["index", "--full"]).status()?.success());
     assert_eq!(recall(home, "maple", &[]).as_array().unwrap().len(), 2);

@@ -22126,8 +22126,6 @@ fn run_index_with_storage_ownership(
         && scanned_connectors.contains(ConnectorKind::OpenCode.slug())
         && !scan_had_errors
         && !incomplete_remote_sources
-        && deferred_watch_sources.is_empty()
-        && !scan_watermark_preservation_active()
         && !skip_subagents_active()
         && WorkspaceExclusions::from_env()?.patterns.is_empty()
     {
