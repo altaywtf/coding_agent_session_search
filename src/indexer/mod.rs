@@ -42498,6 +42498,17 @@ fn should_skip_raw_mirror_capture_for_logical_source(path: &Path) -> bool {
     }
 }
 
+fn codex_history_container(provider: &str, path: &Path) -> bool {
+    provider == "codex"
+        && path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| {
+                let base = name.split_once(".sqlite").map(|(base, _)| base);
+                matches!(base, Some("thread_history_1" | "state_5" | "history"))
+            })
+}
+
 fn capture_discovered_source_file_before_parse(
     data_dir: &Path,
     provider: &str,
@@ -42506,6 +42517,7 @@ fn capture_discovered_source_file_before_parse(
 ) {
     if !crate::raw_mirror::capture_enabled()
         || crate::raw_mirror::is_sensitive_container_provider(provider)
+        || codex_history_container(provider, &source.source_path)
     {
         return;
     }
@@ -42718,7 +42730,10 @@ fn capture_scan_root_file_before_parse(
     ) {
         return true;
     }
-    if !crate::raw_mirror::capture_enabled() || raw_source_exclusions.excludes(&root.path) {
+    if !crate::raw_mirror::capture_enabled()
+        || raw_source_exclusions.excludes(&root.path)
+        || codex_history_container(provider, &root.path)
+    {
         return false;
     }
     if (matches!(provider, "codex" | "claude" | "claude_code")
@@ -42784,6 +42799,7 @@ fn attach_raw_mirror_capture(
     // metadata; the archive rows are written as usual.
     if !crate::raw_mirror::capture_enabled()
         || crate::raw_mirror::is_sensitive_container_provider(&conv.agent_slug)
+        || codex_history_container(&conv.agent_slug, &conv.source_path)
     {
         return;
     }

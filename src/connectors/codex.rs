@@ -6,6 +6,7 @@ mod discovery;
 mod implementation;
 #[doc(hidden)]
 pub mod layout_identity;
+mod sqlite;
 pub(crate) mod stable_prefix;
 // Also consumed by raw-mirror admission, including the legacy fallback route.
 pub(crate) mod path_policy;
@@ -67,7 +68,9 @@ impl CodexConnector {
 
 impl Connector for CodexConnector {
     fn detect(&self) -> DetectionResult {
-        archives::detect(&self.inner)
+        let mut result = archives::detect(&self.inner);
+        sqlite::detect(&mut result);
+        result
     }
 
     fn scan(&self, ctx: &ScanContext) -> Result<Vec<NormalizedConversation>> {
@@ -85,7 +88,9 @@ impl Connector for CodexConnector {
 
     fn discover_source_files(&self, ctx: &ScanContext) -> Result<Vec<DiscoveredSourceFile>> {
         path_policy::ScanExclusions::from_env().validate()?;
-        archives::discover(ctx)
+        let mut files = archives::discover(ctx)?;
+        sqlite::History::discover(ctx)?.append_sources(&mut files);
+        Ok(files)
     }
 
     fn scan_with_callback(
@@ -115,19 +120,24 @@ impl Connector for CodexConnector {
         // Runtime indexing binds the receiving archive separately; standalone
         // scans and migration proof parsing retain their supplied context.
         let archive_data_dir = self.archive_data_dir.as_deref().unwrap_or(&ctx.data_dir);
+        let mut history = sqlite::History::discover(ctx)?;
+        history.prepare(ctx)?;
+        let history = RefCell::new(history);
         let current_source = RefCell::new(None);
         let franken_agent_detection::SourceScanHooks {
             should_scan_source,
             on_source_complete,
         } = hooks;
         let mut before = |source: &DiscoveredSourceFile| {
+            history.borrow_mut().observe(source);
             let admitted = should_scan_source
                 .as_mut()
                 .is_none_or(|predicate| predicate(source));
             *current_source.borrow_mut() = admitted.then(|| source.clone());
             admitted
         };
-        let mut deliver = |conversation: NormalizedConversation| {
+        let mut deliver = |mut conversation: NormalizedConversation| {
+            history.borrow().annotate(&mut conversation);
             let source = current_source.borrow();
             let source = source
                 .as_ref()
@@ -149,6 +159,7 @@ impl Connector for CodexConnector {
                 on_source_complete: Some(&mut complete),
             },
             &mut deliver,
-        )
+        )?;
+        history.into_inner().scan(ctx, hooks, on_conversation)
     }
 }

@@ -5,6 +5,7 @@
 mod codex_layout_cli;
 mod lexical_quarantine_cli;
 mod logical_archive;
+mod recall;
 mod search_service;
 pub mod semantic_reclaim_cli;
 
@@ -299,6 +300,7 @@ fn main() -> anyhow::Result<()> {
     // asks.
     coding_agent_search::register_external_subcommands(|| {
         let mut commands = search_service::clap_commands();
+        commands.push(recall::command());
         commands.extend(logical_archive::clap_commands());
         commands.extend(codex_layout_cli::clap_commands());
         commands.extend(lexical_quarantine_cli::clap_commands());
@@ -307,6 +309,9 @@ fn main() -> anyhow::Result<()> {
     });
 
     let raw_args: Vec<String> = std::env::args().collect();
+    if raw_args.get(1).map(String::as_str) == Some("recall") {
+        return recall::run();
+    }
     if raw_command_name(&raw_args) == Some("codex-layout-migrate") {
         // The proof owns the archive/receipt locks. Do not enter ordinary
         // startup, automatic maintenance or model initialization on this path.

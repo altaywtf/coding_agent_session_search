@@ -3,7 +3,8 @@
 //! Implementation lives in `franken_agent_detection::connectors::opencode`.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use franken_agent_detection::{
@@ -84,6 +85,59 @@ fn is_root_database_sidecar(source: &DiscoveredSourceFile, root: &ScanRoot) -> b
     })
 }
 
+#[derive(Default)]
+struct SessionLineage {
+    database: PathBuf,
+    parents: HashMap<String, Option<String>>,
+}
+
+impl SessionLineage {
+    fn read(database: &Path) -> rusqlite::Result<HashMap<String, Option<String>>> {
+        let db = rusqlite::Connection::open_with_flags(
+            database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let supported: bool = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('session_v2') WHERE name = 'parent_id')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !supported {
+            return Ok(HashMap::new());
+        }
+        let mut statement = db.prepare("SELECT id, parent_id FROM session_v2")?;
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
+    fn annotate(&mut self, conversation: &mut NormalizedConversation) {
+        if conversation.metadata["source"] != "sqlite" {
+            return;
+        }
+        let (Some(database), Some(id)) = (
+            conversation.source_path.parent(),
+            conversation.external_id.as_deref(),
+        ) else {
+            return;
+        };
+        if self.database != database {
+            self.database = database.to_owned();
+            self.parents = Self::read(database).unwrap_or_else(|error| {
+                tracing::warn!(path = %database.display(), %error, "OpenCode lineage unavailable");
+                HashMap::new()
+            });
+        }
+        if let Some(parent) = self.parents.remove(id) {
+            let parent = parent.filter(|id| !id.trim().is_empty());
+            conversation.metadata["is_subagent"] = parent.is_some().into();
+            if let Some(parent) = parent {
+                conversation.metadata["parent_id"] = parent.into();
+            }
+        }
+    }
+}
+
 impl Connector for OpenCodeConnector {
     fn detect(&self) -> DetectionResult {
         UpstreamOpenCode::new().detect()
@@ -106,7 +160,12 @@ impl Connector for OpenCodeConnector {
     }
 
     fn scan(&self, ctx: &ScanContext) -> Result<Vec<NormalizedConversation>> {
-        UpstreamOpenCode::new().scan(&parser_context(ctx))
+        let mut conversations = Vec::new();
+        self.scan_with_callback(ctx, &mut |conversation| {
+            conversations.push(conversation);
+            Ok(())
+        })?;
+        Ok(conversations)
     }
 
     fn supports_streaming_scan(&self) -> bool {
@@ -120,7 +179,11 @@ impl Connector for OpenCodeConnector {
     ) -> Result<()> {
         // Preserve healthy stores emitted before another store's read error.
         // The trait's Vec-based default would discard those conversations.
-        UpstreamOpenCode::new().scan_with_callback(&parser_context(ctx), on_conversation)
+        let mut lineage = SessionLineage::default();
+        UpstreamOpenCode::new().scan_with_callback(&parser_context(ctx), &mut |mut conversation| {
+            lineage.annotate(&mut conversation);
+            on_conversation(conversation)
+        })
     }
 }
 
